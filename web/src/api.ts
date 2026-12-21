@@ -307,9 +307,15 @@ export interface DevinSession {
   open: number;
   created_at: number;
 }
+/** Where an integration's key comes from, and its last four characters; never the key itself. */
+export interface CredentialState {
+  source: "env" | "saved" | "unreadable" | null;
+  hint: string | null;
+}
 export interface DevinState {
   configured: boolean;
   org_id: string | null;
+  credentials: CredentialState;
   repos: DevinRepo[];
   sync_minutes: number;
   min_severity: string;
@@ -344,7 +350,9 @@ export const api = {
     req<NotifySettings>("PATCH", "/api/notifications", p),
   testNotification: () => req<{ ok: boolean; error?: string; skipped?: boolean }>("POST", "/api/notifications/test"),
   devin: () => req<DevinState>("GET", "/api/devin"),
-  setDevin: (p: Partial<Omit<DevinState, "configured" | "org_id" | "sessions">>) => req<DevinState>("PATCH", "/api/devin", p),
+  setDevinCredentials: (p: { api_key: string; org_id: string }) => req<DevinState>("PUT", "/api/devin/credentials", p),
+  removeDevinCredentials: () => req<DevinState>("DELETE", "/api/devin/credentials"),
+  setDevin: (p: Partial<Omit<DevinState, "configured" | "org_id" | "sessions" | "credentials">>) => req<DevinState>("PATCH", "/api/devin", p),
   devinSync: () => req<DevinSync[]>("POST", "/api/devin/sync", {}),
   devinSessions: (id: number) => req<DevinSession[]>("GET", `/api/tasks/${id}/devin`),
   devinFix: (id: number) => req<{ session_id: string }>("POST", `/api/tasks/${id}/devin/remediate`, {}),

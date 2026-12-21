@@ -7,6 +7,7 @@ import {
   api,
   type BoardEvent,
   type BoardNotification,
+  type CredentialState,
   type DevinSession,
   type DevinState,
   type DiffFile,
@@ -1363,12 +1364,129 @@ function browserNotifyState(): "on" | "off" | "denied" | "unsupported" {
 }
 
 /** Devin Security: the repositories whose findings the board syncs, how often, and a cap on each session's credits. */
+interface CredentialField {
+  name: string;
+  label: string;
+  placeholder: string;
+  secret?: boolean;
+  optional?: boolean;
+}
+/**
+ * An integration's key: typed here, checked against the service and kept encrypted by the board; afterwards only its
+ * last four characters show. A key in the board's environment wins and is changed there.
+ */
+function Credentials({
+  state,
+  envName,
+  fields,
+  onSave,
+  onRemove,
+}: {
+  state: CredentialState;
+  envName: string;
+  fields: CredentialField[];
+  onSave: (values: Record<string, string>) => Promise<unknown>;
+  onRemove: () => Promise<unknown>;
+}) {
+  const { t: L } = usePrefs();
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (state.source === "env") return <div className="set-hint">{L.credFromEnv(envName, state.hint)}</div>;
+  if (state.source === "saved")
+    return (
+      <div className="set-cred-now">
+        <span className="pill verified">{L.credConnected}</span>
+        <span className="muted mono">{L.credKeyEnds(state.hint)}</span>
+        <button
+          type="button"
+          className="link-btn"
+          onClick={() => window.confirm(L.credConfirmRemove) && onRemove().catch((e: Error) => setErr(e.message))}
+        >
+          {L.credRemove}
+        </button>
+        {err && <span className="set-error">{err}</span>}
+      </div>
+    );
+  const ready = fields.every((f) => f.optional || values[f.name]?.trim());
+  return (
+    <form
+      className="set-cred"
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!ready || busy) return;
+        setBusy(true);
+        setErr(null);
+        onSave(Object.fromEntries(fields.filter((f) => values[f.name]?.trim()).map((f) => [f.name, values[f.name].trim()])))
+          .then(() => setValues({}))
+          .catch((e: Error) => setErr(e.message))
+          .finally(() => setBusy(false));
+      }}
+    >
+      {state.source === "unreadable" && <span className="set-error">{L.credUnreadable}</span>}
+      {fields.map((f) => (
+        <label key={f.name} className="set-cred-field">
+          <span>
+            {f.label}
+            {f.optional && <small>{L.credOptional}</small>}
+          </span>
+          <input
+            className="mono"
+            type={f.secret ? "password" : "text"}
+            autoComplete={f.secret ? "new-password" : "off"}
+            spellCheck={false}
+            placeholder={f.placeholder}
+            value={values[f.name] ?? ""}
+            onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))}
+          />
+        </label>
+      ))}
+      <div className="set-cred-actions">
+        <button type="submit" className="btn primary" disabled={!ready || busy}>
+          {busy ? L.credChecking : L.credConnect}
+        </button>
+        <span className="set-hint">{L.credStored}</span>
+      </div>
+      {err && <span className="set-error">{err}</span>}
+    </form>
+  );
+}
+
+/** "Sync now": a secondary button that spins while it works, with what the sync did next to it. */
+function SyncButton({ guard, run, disabled }: { guard: Guard; run: () => Promise<string[]>; disabled?: boolean }) {
+  const { t: L } = usePrefs();
+  const [busy, setBusy] = useState(false);
+  const [lines, setLines] = useState<string[]>([]);
+  return (
+    <div className="set-sync">
+      <button
+        type="button"
+        className="btn"
+        disabled={disabled || busy}
+        onClick={() => {
+          setBusy(true);
+          setLines([]);
+          guard(run().then(setLines)).finally(() => setBusy(false));
+        }}
+      >
+        <span className={busy ? "spin" : ""}>{Icon.refresh}</span>
+        {busy ? L.syncing : L.devinSyncNow}
+      </button>
+      {lines.map((line) => (
+        <span className="set-hint" key={line}>
+          {line}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function DevinSettings({ guard }: { guard: Guard }) {
   const { t: L } = usePrefs();
   const [s, setS] = useState<DevinState | null>(null);
   const [repo, setRepo] = useState("");
   const [workdir, setWorkdir] = useState("");
-  const [synced, setSynced] = useState<string[]>([]);
   useEffect(() => {
     api.devin().then(setS, () => {});
   }, []);
@@ -1376,9 +1494,17 @@ function DevinSettings({ guard }: { guard: Guard }) {
   const save = (p: Parameters<typeof api.setDevin>[0]) => guard(api.setDevin(p).then(setS));
   return (
     <>
-      {!s.configured ? (
-        <div className="set-hint">{L.devinNotSetUp}</div>
-      ) : (
+      <Credentials
+        state={s.credentials}
+        envName="DEVIN_API_KEY"
+        fields={[
+          { name: "api_key", label: L.credApiKey, placeholder: "cog_…", secret: true },
+          { name: "org_id", label: L.devinOrg, placeholder: "org-…" },
+        ]}
+        onSave={(v) => api.setDevinCredentials(v as { api_key: string; org_id: string }).then(setS)}
+        onRemove={() => api.removeDevinCredentials().then(setS)}
+      />
+      {s.configured && (
         <div className="set-webhook">
           <span>{L.devinRepos}</span>
           {s.repos.map((r) => (
@@ -1435,21 +1561,7 @@ function DevinSettings({ guard }: { guard: Guard }) {
               onBlur={(e) => save({ max_acu: e.target.value ? Number(e.target.value) : null })}
             />
           </label>
-          <div className="set-webhook-now">
-            <button
-              type="button"
-              className="btn"
-              disabled={!s.repos.length}
-              onClick={() => guard(api.devinSync().then((rs) => setSynced(rs.map(L.devinSynced))))}
-            >
-              {L.devinSyncNow}
-            </button>
-          </div>
-          {synced.map((line) => (
-            <span className="set-hint" key={line}>
-              {line}
-            </span>
-          ))}
+          <SyncButton guard={guard} disabled={!s.repos.length} run={() => api.devinSync().then((rs) => rs.map(L.devinSynced))} />
           <span className="set-hint">{L.devinHint}</span>
         </div>
       )}
